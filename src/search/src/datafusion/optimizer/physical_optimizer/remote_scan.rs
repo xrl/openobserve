@@ -1028,6 +1028,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cluster_join_matrix_scans_every_side() {
+        // Upstream also has the mark joins; DataFusion 54 fails to plan their SQL.
         let join_types = [
             JoinType::Inner,
             JoinType::Left,
@@ -1037,8 +1038,6 @@ mod tests {
             JoinType::RightSemi,
             JoinType::LeftAnti,
             JoinType::RightAnti,
-            JoinType::LeftMark,
-            JoinType::RightMark,
         ];
         for join_type in join_types {
             for sql in join_type_queries(join_type) {
