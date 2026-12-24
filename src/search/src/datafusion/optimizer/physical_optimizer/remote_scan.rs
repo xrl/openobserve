@@ -967,6 +967,10 @@ mod tests {
             JoinType::LeftAnti | JoinType::RightAnti => exists("NOT ", ""),
             JoinType::LeftMark | JoinType::RightMark => exists("", " OR a.value > 1"),
         };
+        // DataFusion 54 cannot plan a mark join without a condition
+        if matches!(join_type, JoinType::LeftMark | JoinType::RightMark) {
+            queries.retain(|sql| !sql.contains("1 = 1"));
+        }
         match join_type {
             JoinType::Inner => queries.extend([
                 "SELECT a.event_name, b.value FROM t a CROSS JOIN t b".to_string(),
@@ -1028,7 +1032,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_cluster_join_matrix_scans_every_side() {
-        // Upstream also has the mark joins; DataFusion 54 fails to plan their SQL.
         let join_types = [
             JoinType::Inner,
             JoinType::Left,
@@ -1038,6 +1041,8 @@ mod tests {
             JoinType::RightSemi,
             JoinType::LeftAnti,
             JoinType::RightAnti,
+            JoinType::LeftMark,
+            JoinType::RightMark,
         ];
         for join_type in join_types {
             for sql in join_type_queries(join_type) {
