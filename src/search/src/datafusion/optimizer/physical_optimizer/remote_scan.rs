@@ -299,7 +299,10 @@ impl TreeNodeRewriter for RemoteScanRewriter {
                 self.is_changed = true;
                 return Ok(Transformed::yes(new_node));
             }
-        } else if node.name() == "HashJoinExec" {
+        } else if matches!(
+            node.name(),
+            "HashJoinExec" | "NestedLoopJoinExec" | "CrossJoinExec"
+        ) {
             let mut new_children: Vec<Arc<dyn ExecutionPlan>> = vec![];
             for child in node.children() {
                 let mut visitor = TableNameVisitor::new();
