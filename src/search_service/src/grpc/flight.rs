@@ -847,6 +847,7 @@ mod tests {
     use config::meta::stream::{FileKey, FileMeta};
     use datafusion::{
         execution::{SessionStateBuilder, runtime_env::RuntimeEnvBuilder},
+        physical_plan::displayable,
         prelude::SessionConfig,
     };
 
@@ -1007,6 +1008,73 @@ mod tests {
             index_optimizer_rule_ref.lock().clone(),
             Some(IndexOptimizeMode::SimpleHistogram(..))
         ));
+    }
+
+    #[tokio::test]
+    async fn test_optimizer_physical_plan_keeps_sql_timestamp_filter() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("_timestamp", DataType::Int64, false),
+            Field::new("service", DataType::Utf8, false),
+        ]));
+        let (start_time, end_time) = (1757401694060000, 1757402594060000);
+        let state = SessionStateBuilder::new()
+            .with_config(SessionConfig::new().with_target_partitions(12))
+            .with_runtime_env(Arc::new(RuntimeEnvBuilder::new().build().unwrap()))
+            .with_default_features()
+            .with_optimizer_rule(Arc::new(RewriteHistogram::new(
+                start_time, end_time, 60, None,
+            )))
+            .build();
+        let ctx = SessionContext::new_with_state(state);
+        let provider = NewEmptyTable::new("default", schema.clone()).with_partitions(12);
+        ctx.register_table("default", Arc::new(provider)).unwrap();
+        ctx.register_udf(histogram_udf::HISTOGRAM_UDF.clone());
+
+        // the request asks for [start_time, end_time), the SQL for a part of it
+        let narrower = format!(
+            "_timestamp >= {} AND _timestamp < {}",
+            start_time + 10,
+            end_time - 10
+        );
+        let queries = [
+            "SELECT * FROM default WHERE {filter} ORDER BY _timestamp DESC LIMIT 10",
+            "SELECT count(*) FROM default WHERE {filter}",
+            "SELECT histogram(_timestamp) AS ts, count(*) AS cnt FROM default WHERE {filter} GROUP BY ts ORDER BY ts",
+            "SELECT service, count(*) AS cnt FROM default WHERE {filter} GROUP BY service ORDER BY cnt DESC LIMIT 10",
+            "SELECT service FROM default WHERE {filter} GROUP BY service ORDER BY service LIMIT 10",
+        ];
+
+        for query in queries {
+            for filter in [narrower.clone(), format!("service = 'auth' AND {narrower}")] {
+                let sql = query.replace("{filter}", &filter);
+                let logical_plan = ctx.state().create_logical_plan(&sql).await.unwrap();
+                let physical_plan = ctx
+                    .state()
+                    .create_physical_plan(&logical_plan)
+                    .await
+                    .unwrap();
+                // the leader may already have picked a mode, the follower has to drop it
+                let index_optimizer_rule_ref =
+                    Arc::new(Mutex::new(Some(IndexOptimizeMode::SimpleCount)));
+
+                let plan = optimizer_physical_plan(
+                    physical_plan,
+                    &ctx,
+                    &schema,
+                    StreamType::Traces,
+                    (start_time, end_time),
+                    vec![],
+                    vec!["service".to_string()],
+                    Arc::new(Mutex::new(None)),
+                    index_optimizer_rule_ref.clone(),
+                )
+                .unwrap();
+
+                assert_eq!(index_optimizer_rule_ref.lock().clone(), None, "{sql}");
+                let plan = displayable(plan.as_ref()).indent(false).to_string();
+                assert!(plan.contains("_timestamp@0 >= "), "{sql}\n{plan}");
+            }
+        }
     }
 
     #[test]
