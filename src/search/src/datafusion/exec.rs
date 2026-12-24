@@ -135,7 +135,7 @@ impl MemoryPool for SharedPool {
     }
 }
 
-fn create_session_config(
+pub(crate) fn create_session_config(
     sort_order: FileSortOrder,
     target_partitions: usize,
     stream_type: Option<StreamType>,
